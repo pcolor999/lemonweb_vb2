@@ -1,0 +1,1786 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Lemonade Tycoon</title>
+  <style>
+    :root { color-scheme: light; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 40%, #fff9e9 0%, #f3e4c5 55%, #e7d3ad 100%);
+      font-family: "Trebuchet MS", "Segoe UI", Verdana, sans-serif;
+      touch-action: none;
+    }
+    #game {
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    canvas {
+      display: block;
+      border-radius: 18px;
+      box-shadow: 0 24px 70px rgba(94, 67, 33, 0.28);
+    }
+    @media (max-width: 700px) {
+      canvas { border-radius: 0; }
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "phaser": "https://cdn.jsdelivr.net/npm/phaser@3.90.0/dist/phaser.esm.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="game"></div>
+
+  <script type="module">
+    import * as Phaser from 'phaser';
+
+    const W = 1000;
+    const H = 680;
+    const DAYS = 14;
+    const START_CASH = 25;
+    const GOAL = 250;
+    const PACK_SIZE = 25;
+    const FONT = '"Trebuchet MS", "Segoe UI", Verdana, sans-serif';
+
+    const C = {
+      bg: 0xf6ecd8,
+      card: 0xffffff,
+      cream: 0xfff6dd,
+      creamDeep: 0xf3e8d2,
+      ink: 0x4a3b2a,
+      inkSoft: 0x8a7a66,
+      inkFaint: 0xb7a98f,
+      yellow: 0xffd23f,
+      yellowLight: 0xffe27a,
+      yellowDark: 0xe0a800,
+      orange: 0xff8c42,
+      orangeLight: 0xffa866,
+      green: 0x7bc96f,
+      greenDark: 0x4d9e4a,
+      greenLight: 0xe4f5df,
+      red: 0xf25f5c,
+      redLight: 0xfde6e4,
+      blue: 0x54b4e8,
+      blueLight: 0xbfe9ff,
+      brown: 0xa9744f,
+      brownDark: 0x7a4f33,
+      wood: 0xc98a5a,
+      woodDark: 0xa86a40,
+      line: 0xece0c8
+    };
+
+    const WEATHER = {
+      sunny:  { name: 'Sunny',       demand: 1.00, fairBonus: 0.05,  idealIce: 2, temp: [72, 88],  desc: 'A lovely day for lemonade.' },
+      hot:    { name: 'Heatwave',    demand: 1.25, fairBonus: 0.28,  idealIce: 3, temp: [90, 104], desc: 'Scorching! Everyone is thirsty.' },
+      cloudy: { name: 'Cloudy',      demand: 0.82, fairBonus: 0.00,  idealIce: 2, temp: [62, 78],  desc: 'A little gray, but still pleasant.' },
+      rainy:  { name: 'Rainy',       demand: 0.48, fairBonus: -0.12, idealIce: 1, temp: [55, 70],  desc: 'Rain keeps most folks indoors.' },
+      cool:   { name: 'Cool Breeze', demand: 0.72, fairBonus: 0.04,  idealIce: 1, temp: [48, 64],  desc: 'Chilly, but loyal fans still stop by.' }
+    };
+
+    const MARKET_RANGE = {
+      lemons: [0.18, 0.34],
+      sugar: [0.05, 0.12],
+      ice: [0.02, 0.07],
+      cups: [0.02, 0.06]
+    };
+
+    const SUPPLY_INFO = {
+      lemons: { name: 'Lemons', icon: 'lemon' },
+      sugar: { name: 'Sugar', icon: 'sugar' },
+      ice: { name: 'Ice', icon: 'ice' },
+      cups: { name: 'Cups', icon: 'cup' }
+    };
+
+    let state = null;
+
+    function clamp(v, min, max) {
+      return Math.max(min, Math.min(max, v));
+    }
+
+    function round2(v) {
+      return Math.round((v + Number.EPSILON) * 100) / 100;
+    }
+
+    function round1(v) {
+      return Math.round((v + Number.EPSILON) * 10) / 10;
+    }
+
+    function money(v) {
+      return (v < 0 ? '-$' : '$') + Math.abs(v).toFixed(2);
+    }
+
+    function signedMoney(v) {
+      return (v < 0 ? '-$' : '+$') + Math.abs(v).toFixed(2);
+    }
+
+    function randomWeather(day) {
+      const roll = Math.random();
+      let key;
+      if (roll < 0.34) key = 'sunny';
+      else if (roll < 0.50) key = 'hot';
+      else if (roll < 0.74) key = 'cloudy';
+      else if (roll < 0.90) key = 'rainy';
+      else key = 'cool';
+
+      const base = WEATHER[key];
+      const temp = Phaser.Math.Between(base.temp[0], base.temp[1]);
+      return {
+        key,
+        name: base.name,
+        demand: base.demand,
+        fairBonus: base.fairBonus,
+        idealIce: base.idealIce,
+        desc: base.desc,
+        temp
+      };
+    }
+
+    function rollMarket() {
+      const market = {};
+      Object.keys(MARKET_RANGE).forEach((key) => {
+        const range = MARKET_RANGE[key];
+        market[key] = round2(Phaser.Math.FloatBetween(range[0], range[1]));
+      });
+      return market;
+    }
+
+    function makeInitialState() {
+      return {
+        day: 1,
+        days: DAYS,
+        cash: START_CASH,
+        reputation: 50,
+        price: 1.5,
+        recipe: { lemons: 2, sugar: 2, ice: 2 },
+        inventory: { lemons: 50, sugar: 50, ice: 50, cups: 30 },
+        market: rollMarket(),
+        weather: randomWeather(1),
+        forecast: randomWeather(2),
+        history: [],
+        spentToday: 0,
+        totalRevenue: 0,
+        totalProfit: 0,
+        qualityTotal: 0,
+        qualityCount: 0
+      };
+    }
+
+    function computeQuality() {
+      const r = state.recipe;
+      const idealIce = state.weather.idealIce;
+      const dist = Math.abs(r.lemons - 2) + Math.abs(r.sugar - 2) + Math.abs(r.ice - idealIce);
+      let q = 100 - dist * 14;
+      if (r.sugar === 0) q -= 8;
+      return clamp(Math.round(q), 0, 100);
+    }
+
+    function computeMaxCups() {
+      const inv = state.inventory;
+      const r = state.recipe;
+      let m = inv.cups;
+      if (r.lemons > 0) m = Math.min(m, Math.floor(inv.lemons / r.lemons));
+      if (r.sugar > 0) m = Math.min(m, Math.floor(inv.sugar / r.sugar));
+      if (r.ice > 0) m = Math.min(m, Math.floor(inv.ice / r.ice));
+      return Math.max(0, m);
+    }
+
+    function computeCupCost() {
+      const p = state.market;
+      const r = state.recipe;
+      return round2(
+        p.lemons * r.lemons +
+        p.sugar * r.sugar +
+        p.ice * r.ice +
+        p.cups
+      );
+    }
+
+    function canAffordOneCup() {
+      const r = state.recipe;
+      const inv = state.inventory;
+      const m = state.market;
+      let cost = 0;
+      if (inv.cups < 1) cost += PACK_SIZE * m.cups;
+      ['lemons', 'sugar', 'ice'].forEach((key) => {
+        if (r[key] > 0 && inv[key] < r[key]) cost += PACK_SIZE * m[key];
+      });
+      return state.cash >= cost - 1e-9;
+    }
+
+    function isBankrupt() {
+      return computeMaxCups() === 0 && !canAffordOneCup();
+    }
+
+    function currentTip() {
+      if (computeMaxCups() === 0) {
+        return 'You are out of supplies! Stock up before opening the stand.';
+      }
+      if (computeQuality() < 60) {
+        return `Your recipe is off. Aim for 2 lemons, 2 sugar, and ${state.weather.idealIce} ice today.`;
+      }
+      if (state.weather.key === 'hot') {
+        return 'Heatwave! Customers will pay more, and they want extra ice.';
+      }
+      if (state.weather.key === 'rainy') {
+        return 'Rainy days are slow. Keep prices low or save your supplies.';
+      }
+      if (state.weather.key === 'cool') {
+        return 'Cool weather calls for less ice and a friendly smile.';
+      }
+      if (state.inventory.ice > computeMaxCups()) {
+        return 'Ice melts overnight. Avoid buying more than you can use today.';
+      }
+      return 'Quality brings customers back. Watch the weather and adjust your recipe.';
+    }
+
+    function simulateDay() {
+      const w = state.weather;
+      const q = computeQuality();
+      const fair = 0.55 + (q / 100) * 1.4 + w.fairBonus;
+      const potential = Math.max(
+        0,
+        Math.round((9 + state.reputation * 0.30) * w.demand * Phaser.Math.FloatBetween(0.9, 1.1))
+      );
+
+      const inv = state.inventory;
+      const r = state.recipe;
+      let served = 0;
+      let missed = 0;
+      let revenue = 0;
+      let tips = 0;
+      let cogs = 0;
+
+      for (let i = 0; i < potential; i++) {
+        const willing = fair * Phaser.Math.FloatBetween(0.72, 1.28);
+        if (state.price > willing) continue;
+
+        if (
+          inv.cups < 1 ||
+          inv.lemons < r.lemons ||
+          inv.sugar < r.sugar ||
+          inv.ice < r.ice
+        ) {
+          missed++;
+          continue;
+        }
+
+        inv.cups -= 1;
+        if (r.lemons > 0) inv.lemons -= r.lemons;
+        if (r.sugar > 0) inv.sugar -= r.sugar;
+        if (r.ice > 0) inv.ice -= r.ice;
+
+        served++;
+        revenue = round2(revenue + state.price);
+        cogs = round2(
+          cogs +
+          state.market.lemons * r.lemons +
+          state.market.sugar * r.sugar +
+          state.market.ice * r.ice +
+          state.market.cups
+        );
+
+        const tipChance = (q / 100) * 0.18 + (state.price < fair ? 0.04 : 0);
+        if (Math.random() < tipChance) {
+          tips = round2(tips + 0.15 + (q / 100) * 0.35);
+        }
+      }
+
+      let repDelta = (q - 55) / 22;
+      if (state.price > fair) {
+        repDelta -= (state.price - fair) * 2.6;
+      } else {
+        repDelta += Math.min(0.8, (fair - state.price) * 0.6);
+      }
+      if (missed > 0) {
+        repDelta -= Math.min(1.8, (missed / Math.max(1, potential)) * 4);
+      }
+      if (served === 0 && potential > 0) repDelta -= 0.8;
+      repDelta = round1(clamp(repDelta, -3.5, 3.2));
+
+      const profit = round2(revenue + tips - cogs);
+      const melted = inv.ice;
+      inv.ice = 0;
+
+      state.cash = round2(state.cash + revenue + tips);
+      state.reputation = clamp(round1(state.reputation + repDelta), 0, 100);
+      state.totalRevenue = round2(state.totalRevenue + revenue + tips);
+      state.totalProfit = round2(state.totalProfit + profit);
+      state.qualityTotal += q;
+      state.qualityCount += 1;
+
+      const result = {
+        day: state.day,
+        weather: w,
+        quality: q,
+        fair,
+        potential,
+        served,
+        missed,
+        revenue,
+        tips,
+        cogs,
+        profit,
+        repDelta,
+        melted,
+        cash: state.cash
+      };
+      state.history.push(result);
+      return result;
+    }
+
+    function advanceDay() {
+      state.day += 1;
+      state.weather = state.forecast;
+      state.forecast = randomWeather(state.day + 1);
+      state.market = rollMarket();
+      state.spentToday = 0;
+    }
+
+    function addText(scene, x, y, str, size, color, opts = {}) {
+      return scene.add.text(x, y, str, {
+        fontFamily: FONT,
+        fontSize: `${size}px`,
+        color,
+        ...opts
+      });
+    }
+
+    function card(scene, x, y, w, h, radius = 18) {
+      const g = scene.add.graphics();
+      g.fillStyle(0x5b4636, 0.07);
+      g.fillRoundedRect(x, y + 4, w, h, radius);
+      g.fillStyle(C.card, 1);
+      g.fillRoundedRect(x, y, w, h, radius);
+      g.lineStyle(1, 0xffffff, 0.65);
+      g.strokeRoundedRect(x + 1, y + 1, w - 2, h - 2, radius);
+      return g;
+    }
+
+    function createButton(scene, x, y, w, h, label, onClick, opts = {}) {
+      const radius = opts.radius ?? Math.min(h / 2, 16);
+      let fillColor = opts.fill ?? C.yellow;
+      const hoverColor = opts.hover ?? C.yellowLight;
+      const textColor = opts.textColor ?? '#4a3b2a';
+      const disabledColor = 0xd8cfbf;
+
+      const container = scene.add.container(x, y);
+      const bg = scene.add.graphics();
+      const labelText = scene.add.text(w / 2, h / 2, label, {
+        fontFamily: FONT,
+        fontSize: `${opts.fontSize ?? 16}px`,
+        fontStyle: 'bold',
+        color: textColor
+      }).setOrigin(0.5);
+      container.add([bg, labelText]);
+      container.setSize(w, h);
+
+      let enabled = true;
+
+      function draw(color) {
+        bg.clear();
+        if (opts.shadow !== false) {
+          bg.fillStyle(0x000000, 0.10);
+          bg.fillRoundedRect(0, 3, w, h, radius);
+        }
+        bg.fillStyle(color, 1);
+        bg.fillRoundedRect(0, 0, w, h, radius);
+        if (opts.gloss !== false) {
+          bg.fillStyle(0xffffff, 0.18);
+          bg.fillRoundedRect(2, 2, w - 4, Math.max(3, h * 0.38), radius);
+        }
+        if (opts.stroke) {
+          bg.lineStyle(opts.strokeWidth ?? 2, opts.stroke, 1);
+          bg.strokeRoundedRect(0, 0, w, h, radius);
+        }
+      }
+
+      function enableHit() {
+        container.setInteractive(
+          new Phaser.Geom.Rectangle(0, 0, w, h),
+          Phaser.Geom.Rectangle.Contains
+        );
+      }
+
+      draw(fillColor);
+      enableHit();
+
+      container.on('pointerover', () => {
+        if (!enabled) return;
+        draw(hoverColor);
+        scene.input.setDefaultCursor('pointer');
+      });
+
+      container.on('pointerout', () => {
+        if (!enabled) return;
+        draw(fillColor);
+        scene.input.setDefaultCursor('default');
+        container.y = y;
+      });
+
+      container.on('pointerdown', () => {
+        if (!enabled) return;
+        container.y = y + 2;
+      });
+
+      container.on('pointerup', () => {
+        if (!enabled) return;
+        container.y = y;
+        onClick();
+      });
+
+      container.on('pointerupoutside', () => {
+        container.y = y;
+      });
+
+      return {
+        container,
+        text: labelText,
+        setLabel(value) {
+          labelText.setText(value);
+        },
+        setFill(color) {
+          fillColor = color;
+          if (enabled) draw(fillColor);
+        },
+        setEnabled(value) {
+          enabled = value;
+          if (enabled) {
+            labelText.setAlpha(1);
+            draw(fillColor);
+            enableHit();
+          } else {
+            labelText.setAlpha(0.48);
+            draw(disabledColor);
+            container.disableInteractive();
+            scene.input.setDefaultCursor('default');
+          }
+        }
+      };
+    }
+
+    function makeChip(scene, x, y, w, h, fill) {
+      const g = scene.add.graphics();
+      g.fillStyle(fill, 1);
+      g.fillRoundedRect(x, y, w, h, h / 2);
+      return g;
+    }
+
+    function starPoints(cx, cy, outer, inner, points = 5) {
+      const list = [];
+      for (let i = 0; i < points * 2; i++) {
+        const radius = i % 2 === 0 ? outer : inner;
+        const angle = -Math.PI / 2 + (i * Math.PI) / points;
+        list.push(new Phaser.Geom.Point(
+          cx + Math.cos(angle) * radius,
+          cy + Math.sin(angle) * radius
+        ));
+      }
+      return list;
+    }
+
+    function buildIcons(scene) {
+      const g = scene.make.graphics({ x: 0, y: 0, add: false });
+
+      // Lemon
+      g.fillStyle(0xffd93d, 1);
+      g.fillEllipse(24, 25, 34, 28);
+      g.fillStyle(0xf5c400, 1);
+      g.fillEllipse(27, 29, 22, 16);
+      g.fillStyle(0xffd93d, 1);
+      g.fillEllipse(23, 23, 30, 24);
+      g.lineStyle(3, 0xdca600, 1);
+      g.strokeEllipse(24, 25, 34, 28);
+      g.fillStyle(0x8bc34a, 1);
+      g.fillEllipse(38, 12, 13, 7);
+      g.fillStyle(0xffffff, 0.45);
+      g.fillEllipse(18, 18, 9, 5);
+      g.generateTexture('lemon', 48, 48);
+      g.clear();
+
+      // Sugar cube
+      g.fillStyle(0xffffff, 1);
+      g.fillRoundedRect(11, 12, 26, 24, 6);
+      g.lineStyle(2.5, 0xd9d2bf, 1);
+      g.strokeRoundedRect(11, 12, 26, 24, 6);
+      g.fillStyle(0xf2eddf, 1);
+      g.fillRoundedRect(15, 16, 8, 6, 2);
+      g.fillStyle(0xffffff, 1);
+      g.fillCircle(31, 17, 1.6);
+      g.fillCircle(29, 30, 1.4);
+      g.fillCircle(18, 29, 1.5);
+      g.generateTexture('sugar', 48, 48);
+      g.clear();
+
+      // Ice cube
+      g.fillStyle(0xc6f0ff, 1);
+      g.fillRoundedRect(10, 10, 28, 28, 7);
+      g.lineStyle(2.5, 0x8ad6f5, 1);
+      g.strokeRoundedRect(10, 10, 28, 28, 7);
+      g.fillStyle(0xffffff, 0.75);
+      g.fillRoundedRect(15, 14, 10, 4, 2);
+      g.fillRoundedRect(14, 22, 4, 8, 2);
+      g.generateTexture('ice', 48, 48);
+      g.clear();
+
+      // Cup
+      const cupPts = [
+        new Phaser.Geom.Point(13, 10),
+        new Phaser.Geom.Point(35, 10),
+        new Phaser.Geom.Point(31, 40),
+        new Phaser.Geom.Point(17, 40)
+      ];
+      const drinkPts = [
+        new Phaser.Geom.Point(16, 21),
+        new Phaser.Geom.Point(32, 21),
+        new Phaser.Geom.Point(29, 37),
+        new Phaser.Geom.Point(19, 37)
+      ];
+      g.fillStyle(0xfff8e6, 1);
+      g.fillPoints(cupPts, true);
+      g.fillStyle(0xffd93d, 1);
+      g.fillPoints(drinkPts, true);
+      g.lineStyle(2.5, 0xe3cfa9, 1);
+      g.strokePoints(cupPts, true);
+      g.fillStyle(0xffffff, 0.55);
+      g.fillRoundedRect(18, 25, 5, 8, 1.5);
+      g.lineStyle(3, 0xff7f9a, 1);
+      g.lineBetween(27, 3, 31, 17);
+      g.generateTexture('cup', 48, 48);
+      g.clear();
+
+      // Coin
+      g.fillStyle(0xffc93c, 1);
+      g.fillCircle(24, 24, 13);
+      g.lineStyle(3, 0xe0a800, 1);
+      g.strokeCircle(24, 24, 13);
+      g.lineStyle(2, 0xffe38a, 1);
+      g.strokeCircle(24, 24, 8);
+      g.fillStyle(0xffffff, 0.5);
+      g.fillEllipse(19, 18, 7, 4);
+      g.generateTexture('coin', 48, 48);
+      g.clear();
+
+      // Star
+      g.fillStyle(0x7bc96f, 1);
+      g.fillPoints(starPoints(24, 25, 18, 8), true);
+      g.lineStyle(2.5, 0x4d9e4a, 1);
+      g.strokePoints(starPoints(24, 25, 18, 8), true);
+      g.generateTexture('star', 48, 48);
+      g.clear();
+
+      // Sun
+      g.lineStyle(3, 0xffb703, 1);
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        g.lineBetween(
+          24 + Math.cos(a) * 15,
+          24 + Math.sin(a) * 15,
+          24 + Math.cos(a) * 21,
+          24 + Math.sin(a) * 21
+        );
+      }
+      g.fillStyle(0xffe066, 1);
+      g.fillCircle(24, 24, 11);
+      g.fillStyle(0xffd23f, 1);
+      g.fillCircle(24, 24, 8);
+      g.fillStyle(0xffffff, 0.5);
+      g.fillCircle(20, 20, 3.2);
+      g.generateTexture('w_sunny', 48, 48);
+      g.clear();
+
+      // Heatwave
+      g.lineStyle(4, 0xff6b35, 1);
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        g.lineBetween(
+          24 + Math.cos(a) * 14,
+          23 + Math.sin(a) * 14,
+          24 + Math.cos(a) * 21,
+          23 + Math.sin(a) * 21
+        );
+      }
+      g.fillStyle(0xffb703, 1);
+      g.fillCircle(24, 23, 12);
+      g.fillStyle(0xff8c42, 1);
+      g.fillCircle(24, 23, 8);
+      g.lineStyle(2.5, 0xff8c42, 1);
+      g.lineBetween(14, 41, 19, 41);
+      g.lineBetween(22, 43, 27, 43);
+      g.lineBetween(30, 41, 35, 41);
+      g.generateTexture('w_hot', 48, 48);
+      g.clear();
+
+      // Cloud
+      g.fillStyle(0xffffff, 2);
+      g.fillCircle(16, 28, 11);
+      g.fillCircle(26, 22, 14);
+      g.fillCircle(37, 28, 10);
+      g.fillRoundedRect(9, 26, 34, 12, 6);
+      g.fillStyle(0xdcefff, 1);
+      g.fillRoundedRect(12, 34, 28, 4, 2);
+      g.generateTexture('w_cloud', 48, 48);
+      g.clear();
+
+      // Rain
+      g.fillStyle(0xffffff, 2);
+      g.fillCircle(16, 24, 11);
+      g.fillCircle(26, 18, 14);
+      g.fillCircle(37, 24, 10);
+      g.fillRoundedRect(9, 22, 34, 12, 6);
+      g.fillStyle(0xdcefff, 1);
+      g.fillRoundedRect(12, 30, 28, 4, 2);
+      g.lineStyle(3, 0x54b4e8, 1);
+      g.lineBetween(17, 37, 15, 44);
+      g.lineBetween(26, 37, 24, 44);
+      g.lineBetween(35, 37, 33, 44);
+      g.generateTexture('w_rainy', 48, 48);
+      g.clear();
+
+      // Cool
+      g.fillStyle(0xffffff, 2);
+      g.fillCircle(16, 23, 10);
+      g.fillCircle(25, 18, 12);
+      g.fillCircle(35, 23, 9);
+      g.fillRoundedRect(9, 21, 32, 11, 5);
+      g.lineStyle(2.5, 0x9fd8ee, 1);
+      g.lineBetween(29, 38, 43, 38);
+      g.lineBetween(24, 43, 39, 43);
+      g.generateTexture('w_cool', 48, 48);
+      g.clear();
+
+      // Overcast (used for cloudy)
+      g.fillStyle(0xffffff, 2);
+      g.fillCircle(15, 26, 10);
+      g.fillCircle(25, 20, 13);
+      g.fillCircle(35, 26, 9);
+      g.fillRoundedRect(8, 24, 34, 11, 5);
+      g.fillStyle(0xe8f4ff, 1);
+      g.fillCircle(38, 20, 7);
+      g.fillCircle(32, 15, 6);
+      g.generateTexture('w_cloudy', 48, 48);
+      g.clear();
+
+      g.destroy();
+    }
+
+    class BootScene extends Phaser.Scene {
+      constructor() {
+        super('BootScene');
+      }
+
+      create() {
+        buildIcons(this);
+        this.scene.start('TitleScene');
+      }
+    }
+
+    class TitleScene extends Phaser.Scene {
+      constructor() {
+        super('TitleScene');
+      }
+
+      create() {
+        this.add.rectangle(0, 0, W, H, C.bg).setOrigin(0);
+
+        const deco = this.add.graphics();
+        deco.fillStyle(0xffe08a, 0.35);
+        deco.fillCircle(100, 90, 180);
+        deco.fillCircle(910, 610, 220);
+        deco.fillStyle(0xbfe9ff, 0.40);
+        deco.fillCircle(900, 80, 130);
+        deco.fillCircle(70, 620, 160);
+
+        for (let i = 0; i < 8; i++) {
+          const x = Phaser.Math.Between(60, 940);
+          const y = Phaser.Math.Between(60, 620);
+          const lemon = this.add.image(x, y, 'lemon')
+            .setScale(Phaser.Math.FloatBetween(0.65, 1.45))
+            .setAlpha(0.45)
+            .setAngle(Phaser.Math.Between(0, 360));
+          this.tweens.add({
+            targets: lemon,
+            y: y + Phaser.Math.Between(16, 38),
+            angle: lemon.angle + Phaser.Math.Between(-40, 40),
+            duration: Phaser.Math.Between(1900, 3400),
+            yoyo: true,
+            repeat: -1,
+            ease: 'Sine.inOut'
+          });
+        }
+
+        const hero = this.add.image(500, 122, 'lemon').setScale(2.35).setAngle(-9);
+        this.tweens.add({
+          targets: hero,
+          angle: 8,
+          y: 134,
+          duration: 1700,
+          yoyo: true,
+          repeat: -1,
+          ease: 'Sine.inOut'
+        });
+
+        const title = this.add.text(500, 235, 'LEMONADE TYCOON', {
+          fontFamily: FONT,
+          fontSize: '58px',
+          fontStyle: 'bold',
+          color: '#4a3b2a',
+          stroke: '#fff6dd',
+          strokeThickness: 10
+        }).setOrigin(0.5);
+        title.setShadow(0, 5, 'rgba(90, 60, 20, 0.18)', 0, true, true);
+
+        this.add.text(500, 284, 'Fourteen days. One little stand. Squeeze out a fortune.', {
+          fontFamily: FONT,
+          fontSize: '17px',
+          color: '#8a7a66'
+        }).setOrigin(0.5);
+
+        card(this, 180, 326, 640, 192, 24);
+
+        this.add.text(208, 346, 'HOW TO PLAY', {
+          fontFamily: FONT,
+          fontSize: '13px',
+          fontStyle: 'bold',
+          color: '#b06a20'
+        });
+
+        const rows = [
+          { icon: 'lemon', text: 'Buy supplies, then dial in your recipe and price.' },
+          { icon: 'coin', text: 'Open the stand and watch the customers roll in.' },
+          { icon: 'cup', text: 'Build your reputation and reach the $250 season goal.' }
+        ];
+
+        rows.forEach((row, i) => {
+          const y = 388 + i * 42;
+          this.add.image(224, y, row.icon).setScale(0.52);
+          this.add.text(248, y, row.text, {
+            fontFamily: FONT,
+            fontSize: '15px',
+            color: '#5d4c39'
+          }).setOrigin(0, 0.5);
+        });
+
+        createButton(this, 350, 552, 300, 62, 'START SELLING', () => {
+          this.scene.start('GameScene');
+        }, {
+          fill: C.orange,
+          hover: C.orangeLight,
+          textColor: '#ffffff',
+          fontSize: 21
+        });
+
+        this.add.text(500, 644, 'Tip: great lemonade is about balance, not just squeezing harder.', {
+          fontFamily: FONT,
+          fontSize: '12px',
+          color: '#a08f78'
+        }).setOrigin(0.5);
+      }
+    }
+
+    class GameScene extends Phaser.Scene {
+      constructor() {
+        super('GameScene');
+      }
+
+      create() {
+        state = makeInitialState();
+        this.modalOpen = false;
+        this.draggingPrice = false;
+        this.ui = {};
+        this.slider = { x: 540, y: 174, w: 400, min: 0.25, max: 4.0 };
+
+        this.buildBackground();
+        this.buildHeader();
+        this.buildSceneCard();
+        this.buildWeatherCard();
+        this.buildGoalCard();
+        this.buildRecipeCard();
+        this.buildSuppliesCard();
+        this.buildBottomBar();
+        this.bindInput();
+
+        this.refreshUI();
+        this.toast(`Day 1 — ${state.weather.name}, ${state.weather.temp}°F`, C.greenDark);
+      }
+
+      buildBackground() {
+        this.add.rectangle(0, 0, W, H, C.bg).setOrigin(0);
+
+        const deco = this.add.graphics();
+        deco.fillStyle(0xffe7a8, 0.42);
+        deco.fillCircle(40, 20, 150);
+        deco.fillCircle(980, 660, 190);
+        deco.fillStyle(0xbfe9ff, 0.30);
+        deco.fillCircle(960, 20, 120);
+        deco.fillCircle(30, 660, 130);
+      }
+
+      buildHeader() {
+        card(this, 16, 16, 968, 56, 18);
+
+        this.add.image(43, 44, 'lemon').setScale(0.55);
+        this.add.text(60, 44, 'LEMONADE TYCOON', {
+          fontFamily: FONT,
+          fontSize: '22px',
+          fontStyle: 'bold',
+          color: '#4a3b2a'
+        }).setOrigin(0, 0.5);
+
+        makeChip(this, 330, 28, 120, 32, C.creamDeep);
+        this.ui.dayText = addText(this, 390, 44, 'DAY 1 / 14', 14, '#6d5a44', {
+          fontStyle: 'bold'
+        }).setOrigin(0.5);
+
+        makeChip(this, 466, 28, 210, 32, C.cream);
+        this.add.image(486, 44, 'coin').setScale(0.42);
+        this.add.text(504, 44, 'CASH', {
+          fontFamily: FONT,
+          fontSize: '11px',
+          fontStyle: 'bold',
+          color: '#a08a68'
+        }).setOrigin(0, 0.5);
+        this.ui.cashText = addText(this, 552, 44, '$25.00', 16, '#4a3b2a', {
+          fontStyle: 'bold'
+        }).setOrigin(0, 0.5);
+
+        makeChip(this, 692, 28, 170, 32, C.greenLight);
+        this.add.image(712, 44, 'star').setScale(0.40);
+        this.add.text(730, 44, 'REP', {
+          fontFamily: FONT,
+          fontSize: '11px',
+          fontStyle: 'bold',
+          color: '#5f8a59'
+        }).setOrigin(0, 0.5);
+        this.ui.repText = addText(this, 770, 44, '50', 16, '#3f7d3a', {
+          fontStyle: 'bold'
+        }).setOrigin(0, 0.5);
+
+        this.add.text(964, 44, '14 DAYS', {
+          fontFamily: FONT,
+          fontSize: '10px',
+          fontStyle: 'bold',
+          color: '#b7a98f'
+        }).setOrigin(1, 0.5);
+      }
+
+      buildSceneCard() {
+        card(this, 16, 90, 476, 300, 20);
+
+        const sky = this.add.graphics();
+        sky.fillStyle(0xbfe9ff, 1);
+        sky.fillRoundedRect(28, 102, 452, 276, 16);
+        sky.fillStyle(0xa8dd8f, 1);
+        sky.fillEllipse(110, 304, 280, 110);
+        sky.fillEllipse(390, 300, 320, 120);
+        sky.fillStyle(0x8fd47a, 1);
+        sky.fillRoundedRect(28, 314, 452, 64, 14);
+        sky.fillStyle(0x7bc96f, 1);
+        sky.fillEllipse(250, 322, 470, 44);
+
+        const cloud1 = this.add.image(120, 152, 'w_cloud').setScale(0.95).setAlpha(0.95);
+        this.tweens.add({
+          targets: cloud1,
+          x: 150,
+          duration: 4200,
+          yoyo: true,
+          repeat: -1,
+          ease: 'Sine.inOut'
+        });
+
+        const cloud2 = this.add.image(366, 146, 'w_cloud').setScale(0.62).setAlpha(0.85);
+        this.tweens.add({
+          targets: cloud2,
+          x: 338,
+          duration: 5200,
+          yoyo: true,
+          repeat: -1,
+          ease: 'Sine.inOut'
+        });
+
+        this.ui.sceneWeatherIcon = this.add.image(424, 152, 'w_sunny').setScale(0.92);
+        this.tweens.add({
+          targets: this.ui.sceneWeatherIcon,
+          y: 158,
+          duration: 2200,
+          yoyo: true,
+          repeat: -1,
+          ease: 'Sine.inOut'
+        });
+
+        const sg = this.add.graphics();
+
+        // Ground shadow
+        sg.fillStyle(0x4d8b3c, 0.22);
+        sg.fillEllipse(256, 352, 270, 26);
+
+        // Stand legs
+        sg.fillStyle(0x8a5a3b, 1);
+        sg.fillRoundedRect(168, 252, 16, 98, 4);
+        sg.fillRoundedRect(328, 252, 16, 98, 4);
+
+        // Counter
+        sg.fillStyle(C.wood, 1);
+        sg.fillRoundedRect(148, 248, 216, 88, 8);
+        sg.fillStyle(C.woodDark, 1);
+        sg.fillRoundedRect(148, 248, 216, 15, 8);
+        sg.lineStyle(3, 0x9c623a, 0.55);
+        sg.strokeRoundedRect(162, 272, 188, 50, 6);
+
+        // Awning
+        const awningX = 148;
+        const awningY = 146;
+        const awningW = 216;
+        const stripeW = awningW / 6;
+        for (let i = 0; i < 6; i++) {
+          sg.fillStyle(i % 2 === 0 ? 0xffd93d : 0xfff8e6, 1);
+          sg.fillRect(awningX + i * stripeW, awningY, stripeW + 1, 26);
+          sg.fillStyle(i % 2 === 0 ? 0xffd93d : 0xfff8e6, 1);
+          sg.fillCircle(awningX + stripeW * (i + 0.5), awningY + 26, stripeW / 2);
+        }
+        sg.lineStyle(2, 0xd4a51c, 0.65);
+        sg.strokeRoundedRect(awningX, awningY, awningW, 26, 5);
+
+        // Sign
+        sg.fillStyle(C.brownDark, 1);
+        sg.fillRoundedRect(148, 176, 216, 64, 10);
+        sg.fillStyle(0xfff8e6, 1);
+        sg.fillRoundedRect(156, 184, 200, 48, 7);
+        sg.lineStyle(2, 0xe8d8b4, 1);
+        sg.strokeRoundedRect(156, 184, 200, 48, 7);
+
+        this.add.text(256, 198, 'LEMONADE', {
+          fontFamily: FONT,
+          fontSize: '23px',
+          fontStyle: 'bold',
+          color: '#7a4f33'
+        }).setOrigin(0.5);
+
+        this.ui.standPriceText = this.add.text(256, 219, '$1.50 / CUP', {
+          fontFamily: FONT,
+          fontSize: '11px',
+          fontStyle: 'bold',
+          color: '#b06a20'
+        }).setOrigin(0.5);
+
+        // Pitcher
+        sg.fillStyle(0xffffff, 0.55);
+        sg.fillRoundedRect(236, 214, 42, 36, 7);
+        sg.fillStyle(0xffe066, 1);
+        sg.fillRoundedRect(240, 224, 34, 24, 4);
+        sg.lineStyle(2, 0xffffff, 0.85);
+        sg.strokeRoundedRect(236, 214, 42, 36, 7);
+        sg.lineStyle(4, 0xffffff, 0.7);
+        sg.strokeCircle(279, 232, 10);
+        sg.fillStyle(0xffd93d, 1);
+        sg.fillCircle(256, 228, 7);
+        sg.lineStyle(1.5, 0xfff3b0, 1);
+        sg.strokeCircle(256, 228, 4);
+        sg.lineStyle(3, 0xff7f9a, 1);
+        sg.lineBetween(261, 213, 269, 196);
+
+        // Cups and lemons on the counter
+        this.add.image(192, 238, 'cup').setScale(0.50);
+        this.add.image(211, 240, 'cup').setScale(0.46);
+        this.add.image(315, 238, 'lemon').setScale(0.44);
+        this.add.image(335, 240, 'lemon').setScale(0.38);
+
+        const signLemons = [this.add.image(178, 208, 'lemon').setScale(0.34), this.add.image(334, 208, 'lemon').setScale(0.34)];
+        signLemons.forEach((lemon, i) => {
+          this.tweens.add({
+            targets: lemon,
+            y: lemon.y - 4,
+            angle: i === 0 ? -8 : 8,
+            duration: 1300 + i * 220,
+            yoyo: true,
+            repeat: -1,
+            ease: 'Sine.inOut'
+          });
+        });
+
+        // Grass tufts
+        sg.lineStyle(2, 0x4d9e4a, 0.8);
+        for (let i = 0; i < 10; i++) {
+          const x = 54 + i * 42;
+          sg.lineBetween(x, 364, x - 4, 354);
+          sg.lineBetween(x, 364, x + 3, 354);
+        }
+      }
+
+      buildWeatherCard() {
+        card(this, 16, 402, 476, 92, 18);
+
+        this.ui.weatherIcon = this.add.image(54, 450, 'w_sunny').setScale(0.82);
+        this.ui.weatherName = addText(this, 86, 426, 'Sunny', 18, '#4a3b2a', {
+          fontStyle: 'bold'
+        });
+        this.ui.weatherTemp = addText(this, 156, 429, '78°F', 14, '#8a7a66');
+        this.ui.weatherDesc = addText(this, 86, 451, 'A lovely day for lemonade.', 11, '#8a7a66', {
+          wordWrap: { width: 150 }
+        });
+
+        const divider = this.add.graphics();
+        divider.lineStyle(1, C.line, 1);
+        divider.lineBetween(252, 416, 252, 480);
+
+        this.add.text(270, 422, 'TOMORROW', {
+          fontFamily: FONT,
+          fontSize: '10px',
+          fontStyle: 'bold',
+          color: '#b7a98f'
+        });
+
+        this.ui.forecastIcon = this.add.image(294, 458, 'w_cloudy').setScale(0.60);
+        this.ui.forecastName = addText(this, 320, 444, 'Cloudy', 14, '#5d4c39', {
+          fontStyle: 'bold'
+        });
+        this.ui.forecastText = addText(this, 320, 464, '72°F', 12, '#8a7a66');
+      }
+
+      buildGoalCard() {
+        card(this, 16, 506, 476, 90, 18);
+
+        this.add.text(36, 520, 'SEASON GOAL', {
+          fontFamily: FONT,
+          fontSize: '10px',
+          fontStyle: 'bold',
+          color: '#b7a98f'
+        });
+
+        const bar = this.add.graphics();
+        bar.fillStyle(0xeadfc8, 1);
+        bar.fillRoundedRect(36, 540, 270, 14, 7);
+
+        this.ui.goalFill = this.add.graphics();
+
+        this.ui.goalAmountText = addText(this, 476, 547, '$25.00 / $250.00', 13, '#6d5a44', {
+          fontStyle: 'bold'
+        }).setOrigin(1, 0.5);
+
+        this.ui.tipText = addText(this, 36, 570, '', 11, '#8a7a66', {
+          wordWrap: { width: 440 }
+        });
+      }
+
+      buildRecipeCard() {
+        card(this, 508, 90, 476, 258, 20);
+
+        this.add.text(532, 108, 'RECIPE & PRICING', {
+          fontFamily: FONT,
+          fontSize: '15px',
+          fontStyle: 'bold',
+          color: '#4a3b2a'
+        });
+
+        this.ui.costText = addText(this, 960, 110, '', 11, '#b7a98f').setOrigin(1, 0);
+
+        this.add.text(532, 138, 'Price per cup', {
+          fontFamily: FONT,
+          fontSize: '11px',
+          color: '#8a7a66'
+        });
+
+        this.ui.priceText = addText(this, 960, 132, '$1.50', 22, '#b06a20', {
+          fontStyle: 'bold'
+        }).setOrigin(1, 0);
+
+        const track = this.add.graphics();
+        track.fillStyle(0xe9dfc9, 1);
+        track.fillRoundedRect(this.slider.x, this.slider.y - 5, this.slider.w, 10, 5);
+        this.ui.sliderFill = this.add.graphics();
+
+        const divider = this.add.graphics();
+        divider.lineStyle(1, C.line, 1);
+        divider.lineBetween(532, 192, 960, 192);
+
+        this.add.text(532, 202, 'Recipe per cup', {
+          fontFamily: FONT,
+          fontSize: '11px',
+          color: '#8a7a66'
+        });
+
+        this.ui.recipe = {};
+        this.buildRecipeRow('lemons', 'Lemons', 'lemon', 232, 1);
+        this.buildRecipeRow('sugar', 'Sugar', 'sugar', 262, 0);
+        this.buildRecipeRow('ice', 'Ice', 'ice', 292, 0);
+
+        this.add.text(532, 320, 'QUALITY', {
+          fontFamily: FONT,
+          fontSize: '10px',
+          fontStyle: 'bold',
+          color: '#b7a98f'
+        }).setOrigin(0, 0.5);
+
+        const qbar = this.add.graphics();
+        qbar.fillStyle(0xeadfc8, 1);
+        qbar.fillRoundedRect(596, 313, 290, 14, 7);
+        this.ui.qualityFill = this.add.graphics();
+
+        this.ui.qualityText = addText(this, 960, 320, '100%', 14, '#4a3b2a', {
+          fontStyle: 'bold'
+        }).setOrigin(1, 0.5);
+      }
+
+      buildRecipeRow(key, label, icon, y, min) {
+        this.add.image(546, y, icon).setScale(0.40);
+        this.add.text(568, y, label, {
+          fontFamily: FONT,
+          fontSize: '14px',
+          fontStyle: 'bold',
+          color: '#5d4c39'
+        }).setOrigin(0, 0.5);
+
+        const hint = addText(this, 790, y, 'ideal 2', 10, '#b7a98f').setOrigin(1, 0.5);
+
+        const minus = createButton(this, 806, y - 13, 26, 26, '-', () => {
+          state.recipe[key] = clamp(state.recipe[key] - 1, min, 4);
+          this.refreshUI();
+        }, {
+          fill: C.creamDeep,
+          hover: C.yellowLight,
+          radius: 8,
+          fontSize: 18,
+          gloss: false,
+          shadow: false
+        });
+
+        const value = addText(this, 856, y, '2', 16, '#4a3b2a', {
+          fontStyle: 'bold'
+        }).setOrigin(0.5);
+
+        const plus = createButton(this, 880, y - 13, 26, 26, '+', () => {
+          state.recipe[key] = clamp(state.recipe[key] + 1, min, 4);
+          this.refreshUI();
+        }, {
+          fill: C.creamDeep,
+          hover: C.yellowLight,
+          radius: 8,
+          fontSize: 18,
+          gloss: false,
+          shadow: false
+        });
+
+        this.ui.recipe[key] = { value, hint, minus, plus };
+      }
+
+      buildSuppliesCard() {
+        card(this, 508, 360, 476, 236, 20);
+
+        this.add.text(532, 378, 'SUPPLIES', {
+          fontFamily: FONT,
+          fontSize: '15px',
+          fontStyle: 'bold',
+          color: '#4a3b2a'
+        });
+
+        this.add.text(960, 381, 'Prices change daily', {
+          fontFamily: FONT,
+          fontSize: '11px',
+          color: '#b7a98f'
+        }).setOrigin(1, 0);
+
+        this.ui.supply = {};
+        const keys = ['lemons', 'sugar', 'ice', 'cups'];
+        keys.forEach((key, i) => {
+          const top = 402 + i * 42;
+          const info = SUPPLY_INFO[key];
+
+          const row = this.add.graphics();
+          row.fillStyle(0xfbf6e9, 1);
+          row.fillRoundedRect(524, top, 444, 38, 10);
+
+          this.add.image(548, top + 19, info.icon).setScale(0.43);
+          this.add.text(570, top + 13, info.name, {
+            fontFamily: FONT,
+            fontSize: '14px',
+            fontStyle: 'bold',
+            color: '#5d4c39'
+          }).setOrigin(0, 0.5);
+
+          const stockText = addText(this, 570, top + 27, 'Stock: 50', 10, '#a08f78').setOrigin(0, 0.5);
+          const priceText = addText(this, 852, top + 19, '', 11, '#8a7a66').setOrigin(1, 0.5);
+
+          const buy = createButton(this, 864, top + 4, 94, 30, `BUY ${PACK_SIZE}`, () => {
+            this.buySupply(key);
+          }, {
+            fill: C.yellow,
+            hover: C.yellowLight,
+            radius: 9,
+            fontSize: 12,
+            gloss: false,
+            shadow: false
+          });
+
+          this.ui.supply[key] = { stockText, priceText, buy };
+        });
+
+        this.ui.maxCupsText = addText(this, 532, 582, 'Max cups today: 20', 11, '#4d9e4a', {
+          fontStyle: 'bold'
+        }).setOrigin(0, 0.5);
+
+        this.add.text(960, 582, 'Ice melts overnight', {
+          fontFamily: FONT,
+          fontSize: '10px',
+          color: '#c07a76'
+        }).setOrigin(1, 0.5);
+      }
+
+      buildBottomBar() {
+        this.ui.spentText = addText(this, 20, 637, 'Spent today: $0.00', 12, '#8a7a66').setOrigin(0, 0.5);
+
+        this.ui.startBtn = createButton(this, 740, 612, 236, 52, 'START DAY', () => {
+          this.startDay();
+        }, {
+          fill: C.orange,
+          hover: C.orangeLight,
+          textColor: '#ffffff',
+          fontSize: 20
+        });
+      }
+
+      bindInput() {
+        const zone = this.add.zone(this.slider.x, this.slider.y, this.slider.w + 20, 36)
+          .setOrigin(0, 0.5)
+          .setInteractive({ useHandCursor: true });
+
+        zone.on('pointerdown', (pointer) => {
+          if (this.modalOpen) return;
+          this.draggingPrice = true;
+          this.updatePriceFromPointer(pointer);
+        });
+
+        this.input.on('pointermove', (pointer) => {
+          if (this.draggingPrice && !this.modalOpen) {
+            this.updatePriceFromPointer(pointer);
+          }
+        });
+
+        this.input.on('pointerup', () => {
+          this.draggingPrice = false;
+        });
+      }
+
+      updatePriceFromPointer(pointer) {
+        const pct = clamp((pointer.x - this.slider.x) / this.slider.w, 0, 1);
+        const raw = this.slider.min + pct * (this.slider.max - this.slider.min);
+        state.price = clamp(Math.round(raw * 20) / 20, this.slider.min, this.slider.max);
+        this.refreshUI();
+      }
+
+      buySupply(key) {
+        const cost = round2(state.market[key] * PACK_SIZE);
+        if (state.cash < cost - 1e-9) return;
+        state.cash = round2(state.cash - cost);
+        state.inventory[key] += PACK_SIZE;
+        state.spentToday = round2(state.spentToday + cost);
+        this.refreshUI();
+      }
+
+      startDay() {
+        if (this.modalOpen) return;
+        if (computeMaxCups() === 0) {
+          if (isBankrupt()) {
+            this.finishGame(true);
+            return;
+          }
+          this.toast('Stock up first — you have no cups ready!', C.red);
+          this.tweens.add({
+            targets: this.ui.maxCupsText,
+            scale: 1.15,
+            duration: 110,
+            yoyo: true,
+            repeat: 1
+          });
+          return;
+        }
+        this.modalOpen = true;
+        const result = simulateDay();
+        this.refreshUI();
+        this.showDayResult(result);
+      }
+
+      refreshUI() {
+        const q = computeQuality();
+        const maxCups = computeMaxCups();
+        const cost = computeCupCost();
+
+        this.ui.dayText.setText(`DAY ${state.day} / ${state.days}`);
+        this.ui.cashText.setText(money(state.cash));
+        this.ui.repText.setText(`${Math.round(state.reputation)}`);
+        this.ui.repText.setColor(
+          state.reputation >= 65 ? '#3f7d3a' : state.reputation >= 35 ? '#8a6a00' : '#b3403c'
+        );
+
+        this.ui.weatherIcon.setTexture(`w_${state.weather.key}`);
+        this.ui.sceneWeatherIcon.setTexture(`w_${state.weather.key}`);
+        this.ui.weatherName.setText(state.weather.name);
+        this.ui.weatherTemp.setText(`${state.weather.temp}°F`);
+        this.ui.weatherTemp.setX(86 + this.ui.weatherName.width + 10);
+        this.ui.weatherDesc.setText(state.weather.desc);
+
+        this.ui.forecastIcon.setTexture(`w_${state.forecast.key}`);
+        this.ui.forecastName.setText(state.forecast.name);
+        this.ui.forecastText.setText(`${state.forecast.temp}°F`);
+
+        this.ui.priceText.setText(money(state.price));
+        this.ui.costText.setText(`Cost ${money(cost)}/cup`);
+        this.ui.standPriceText.setText(`${money(state.price)} / CUP`);
+
+        const knobX = this.slider.x +
+          ((state.price - this.slider.min) / (this.slider.max - this.slider.min)) * this.slider.w;
+        this.ui.sliderFill.clear();
+        this.ui.sliderFill.fillStyle(C.yellow, 1);
+        this.ui.sliderFill.fillRoundedRect(
+          this.slider.x,
+          this.slider.y - 5,
+          Math.max(10, knobX - this.slider.x),
+          10,
+          5
+        );
+        this.ui.sliderFill.fillStyle(0xffffff, 1);
+        this.ui.sliderFill.fillCircle(knobX, this.slider.y, 13);
+        this.ui.sliderFill.lineStyle(3, C.orange, 1);
+        this.ui.sliderFill.strokeCircle(knobX, this.slider.y, 13);
+        this.ui.sliderFill.fillStyle(C.orange, 1);
+        this.ui.sliderFill.fillCircle(knobX, this.slider.y, 5);
+
+        const ideal = { lemons: 2, sugar: 2, ice: state.weather.idealIce };
+        ['lemons', 'sugar', 'ice'].forEach((key) => {
+          const row = this.ui.recipe[key];
+          row.value.setText(`${state.recipe[key]}`);
+          row.hint.setText(`ideal ${ideal[key]}`);
+          const matches = state.recipe[key] === ideal[key];
+          row.hint.setColor(matches ? '#4d9e4a' : '#b7a98f');
+          row.value.setColor(matches ? '#3f7d3a' : '#4a3b2a');
+        });
+
+        this.ui.qualityFill.clear();
+        const qColor = q >= 80 ? C.green : q >= 55 ? C.yellowDark : C.red;
+        if (q > 0) {
+          this.ui.qualityFill.fillStyle(qColor, 1);
+          this.ui.qualityFill.fillRoundedRect(596, 313, Math.max(8, 290 * (q / 100)), 14, 7);
+        }
+        this.ui.qualityText.setText(`${q}%`);
+        this.ui.qualityText.setColor(q >= 80 ? '#3f7d3a' : q >= 55 ? '#8a6a00' : '#b3403c');
+
+        Object.keys(SUPPLY_INFO).forEach((key) => {
+          const supply = this.ui.supply[key];
+          const packCost = round2(state.market[key] * PACK_SIZE);
+          supply.stockText.setText(`Stock: ${state.inventory[key]}`);
+          supply.priceText.setText(`${PACK_SIZE} for ${money(packCost)}`);
+          const affordable = state.cash >= packCost - 1e-9;
+          supply.buy.setEnabled(affordable);
+          supply.priceText.setColor(affordable ? '#8a7a66' : '#c9beac');
+        });
+
+        this.ui.maxCupsText.setText(`Max cups today: ${maxCups}`);
+        this.ui.maxCupsText.setColor(maxCups > 0 ? '#4d9e4a' : '#b3403c');
+
+        const goalPct = clamp(state.cash / GOAL, 0, 1);
+        this.ui.goalFill.clear();
+        if (goalPct > 0) {
+          this.ui.goalFill.fillStyle(goalPct >= 1 ? C.green : C.yellow, 1);
+          this.ui.goalFill.fillRoundedRect(36, 540, Math.max(12, 270 * goalPct), 14, 7);
+        }
+        this.ui.goalAmountText.setText(`${money(state.cash)} / ${money(GOAL)}`);
+        this.ui.tipText.setText(currentTip());
+
+        this.ui.spentText.setText(`Spent today: ${money(state.spentToday)}`);
+        this.ui.startBtn.setEnabled(!this.modalOpen);
+      }
+
+      showDayResult(result) {
+        const overlay = this.add.rectangle(0, 0, W, H, 0x2a2116, 0.55)
+          .setOrigin(0)
+          .setDepth(200)
+          .setInteractive();
+
+        const panel = this.add.container(W / 2, H / 2).setDepth(201);
+
+        const panelBg = this.add.graphics();
+        panelBg.fillStyle(0x000000, 0.18);
+        panelBg.fillRoundedRect(-288, -242, 576, 500, 24);
+        panelBg.fillStyle(0xffffff, 1);
+        panelBg.fillRoundedRect(-280, -250, 560, 500, 24);
+        panel.add(panelBg);
+
+        const title = this.add.text(0, -214, `Day ${result.day} Report`, {
+          fontFamily: FONT,
+          fontSize: '27px',
+          fontStyle: 'bold',
+          color: '#4a3b2a'
+        }).setOrigin(0.5);
+        panel.add(title);
+
+        const subtitle = this.add.text(
+          0,
+          -181,
+          `${result.weather.name}  •  ${result.weather.temp}°F  •  Quality ${result.quality}%`,
+          {
+            fontFamily: FONT,
+            fontSize: '12px',
+            color: '#8a7a66'
+          }
+        ).setOrigin(0.5);
+        panel.add(subtitle);
+
+        const addRow = (label, value, y, opts = {}) => {
+          const l = this.add.text(-225, y, label, {
+            fontFamily: FONT,
+            fontSize: '14px',
+            color: '#8a7a66'
+          }).setOrigin(0, 0.5);
+          const v = this.add.text(225, y, value, {
+            fontFamily: FONT,
+            fontSize: opts.bold ? '18px' : '15px',
+            fontStyle: opts.bold ? 'bold' : 'normal',
+            color: opts.color ?? '#4a3b2a'
+          }).setOrigin(1, 0.5);
+          panel.add([l, v]);
+        };
+
+        addRow('Customers served', `${result.served} of ${result.potential}`, -136);
+        addRow(
+          'Missed sales',
+          `${result.missed}`,
+          -104,
+          { color: result.missed > 0 ? '#b3403c' : '#4a3b2a' }
+        );
+        addRow('Revenue', signedMoney(result.revenue), -72, { color: '#3f7d3a' });
+        addRow('Tips', signedMoney(result.tips), -40, { color: result.tips > 0 ? '#3f7d3a' : '#8a7a66' });
+        addRow('Ingredients used', `-${money(result.cogs)}`, -8);
+
+        const rule = this.add.graphics();
+        rule.lineStyle(1, C.line, 1);
+        rule.lineBetween(-225, 16, 225, 16);
+        panel.add(rule);
+
+        addRow(
+          'Net profit',
+          signedMoney(result.profit),
+          38,
+          { bold: true, color: result.profit >= 0 ? '#3f7d3a' : '#b3403c' }
+        );
+
+        const repSign = result.repDelta > 0 ? '+' : '';
+        addRow(
+          'Reputation',
+          `${repSign}${result.repDelta.toFixed(1)}  (now ${Math.round(state.reputation)})`,
+          74,
+          { color: result.repDelta > 0 ? '#3f7d3a' : result.repDelta < 0 ? '#b3403c' : '#8a7a66' }
+        );
+
+        const cashBg = this.add.graphics();
+        cashBg.fillStyle(C.cream, 1);
+        cashBg.fillRoundedRect(-160, 100, 320, 36, 18);
+        panel.add(cashBg);
+
+        const cashText = this.add.text(0, 118, `CASH ON HAND   ${money(state.cash)}`, {
+          fontFamily: FONT,
+          fontSize: '14px',
+          fontStyle: 'bold',
+          color: '#6d5a44'
+        }).setOrigin(0.5);
+        panel.add(cashText);
+
+        if (result.melted > 0) {
+          const melt = this.add.text(0, 151, `${result.melted} ice melted overnight`, {
+            fontFamily: FONT,
+            fontSize: '11px',
+            color: '#c07a76'
+          }).setOrigin(0.5);
+          panel.add(melt);
+        }
+
+        const ending = state.day >= state.days || isBankrupt();
+        const continueBtn = createButton(this, -130, 174, 260, 52, ending ? 'SEE RESULTS' : 'CONTINUE', () => {
+          this.hideModal();
+          if (ending) {
+            this.finishGame(isBankrupt());
+          } else {
+            advanceDay();
+            this.refreshUI();
+            this.toast(`Day ${state.day} — ${state.weather.name}, ${state.weather.temp}°F`, C.greenDark);
+          }
+        }, {
+          fill: C.orange,
+          hover: C.orangeLight,
+          textColor: '#ffffff',
+          fontSize: 19
+        });
+        panel.add(continueBtn.container);
+
+        panel.setAlpha(0);
+        panel.setScale(0.94);
+        this.tweens.add({
+          targets: panel,
+          alpha: 1,
+          scale: 1,
+          duration: 220,
+          ease: 'Back.out'
+        });
+
+        this.modal = { overlay, panel };
+      }
+
+      hideModal() {
+        if (!this.modal) return;
+        this.modal.overlay.destroy();
+        this.modal.panel.destroy(true);
+        this.modal = null;
+        this.modalOpen = false;
+        this.refreshUI();
+      }
+
+      finishGame(bankrupt) {
+        const data = { bankrupt, state };
+        this.registry.set('endData', data);
+        this.scene.start('EndScene', data);
+      }
+
+      toast(message, color) {
+        const container = this.add.container(W / 2, 78).setDepth(150);
+        const text = this.add.text(0, 0, message, {
+          fontFamily: FONT,
+          fontSize: '13px',
+          fontStyle: 'bold',
+          color: '#ffffff'
+        }).setOrigin(0.5);
+        const width = text.width + 40;
+
+        const bg = this.add.graphics();
+        bg.fillStyle(color, 0.96);
+        bg.fillRoundedRect(-width / 2, -16, width, 32, 16);
+        container.add([bg, text]);
+        container.setAlpha(0);
+
+        this.tweens.add({
+          targets: container,
+          alpha: 1,
+          y: 88,
+          duration: 240,
+          ease: 'Sine.out',
+          onComplete: () => {
+            this.time.delayedCall(1350, () => {
+              this.tweens.add({
+                targets: container,
+                alpha: 0,
+                y: 76,
+                duration: 300,
+                onComplete: () => container.destroy()
+              });
+            });
+          }
+        });
+      }
+    }
+
+    class EndScene extends Phaser.Scene {
+      constructor() {
+        super('EndScene');
+      }
+
+      init(data) {
+        this.endData = (data && data.state)
+          ? data
+          : (this.registry.get('endData') || { bankrupt: false, state: null });
+      }
+
+      create() {
+        const st = this.endData.state;
+        const bankrupt = !!this.endData.bankrupt;
+        const cash = st ? st.cash : 0;
+        const reached = !bankrupt && cash >= GOAL;
+        const avgQuality = st && st.qualityCount > 0
+          ? Math.round(st.qualityTotal / st.qualityCount)
+          : 0;
+
+        let rank;
+        let rankColor;
+        let blurb;
+
+        if (bankrupt) {
+          rank = 'BANKRUPT';
+          rankColor = '#b3403c';
+          blurb = 'The lemons ran dry and the cash box followed.';
+        } else if (cash >= 400) {
+          rank = 'CITRUS TYCOON';
+          rankColor = '#b06a20';
+          blurb = 'An absolute legend of the lemonade stand circuit.';
+        } else if (cash >= 250) {
+          rank = 'LEMONADE MOGUL';
+          rankColor = '#3f7d3a';
+          blurb = 'You hit the goal and built a seriously sweet business.';
+        } else if (cash >= 150) {
+          rank = 'ROADSIDE VENDOR';
+          rankColor = '#4f7c9e';
+          blurb = 'A solid season with plenty of room to grow.';
+        } else {
+          rank = 'STREET SQUEEZER';
+          rankColor = '#8a6a00';
+          blurb = 'A humble start. The next season will be better.';
+        }
+
+        this.add.rectangle(0, 0, W, H, C.bg).setOrigin(0);
+
+        const deco = this.add.graphics();
+        deco.fillStyle(0xffe08a, 0.38);
+        deco.fillCircle(90, 80, 170);
+        deco.fillCircle(930, 620, 210);
+        deco.fillStyle(0xbfe9ff, 0.34);
+        deco.fillCircle(920, 70, 130);
+
+        if (!bankrupt) {
+          const confettiColors = [0xffd93d, 0xff8c42, 0x7bc96f, 0x54b4e8, 0xf25f5c];
+          for (let i = 0; i < 28; i++) {
+            const x = Phaser.Math.Between(40, 960);
+            const y = Phaser.Math.Between(-180, -20);
+            const size = Phaser.Math.Between(5, 11);
+            const confetti = this.add.rectangle(
+              x,
+              y,
+              size,
+              size * Phaser.Math.FloatBetween(0.7, 1.6),
+              Phaser.Utils.Array.GetRandom(confettiColors)
+            ).setAngle(Phaser.Math.Between(0, 180)).setAlpha(0.85);
+            this.tweens.add({
+              targets: confetti,
+              y: H + 40,
+              angle: confetti.angle + Phaser.Math.Between(180, 540),
+              x: x + Phaser.Math.Between(-70, 70),
+              duration: Phaser.Math.Between(3200, 6200),
+              delay: Phaser.Math.Between(0, 1600),
+              repeat: -1
+            });
+          }
+        }
+
+        card(this, 140, 60, 720, 560, 28);
+
+        this.add.text(500, 96, bankrupt ? 'OUT OF BUSINESS' : 'SEASON COMPLETE', {
+          fontFamily: FONT,
+          fontSize: '12px',
+          fontStyle: 'bold',
+          color: '#b7a98f'
+        }).setOrigin(0.5);
+
+        this.add.text(500, 140, rank, {
+          fontFamily: FONT,
+          fontSize: '42px',
+          fontStyle: 'bold',
+          color: rankColor
+        }).setOrigin(0.5);
+
+        this.add.text(500, 184, blurb, {
+          fontFamily: FONT,
+          fontSize: '15px',
+          color: '#8a7a66'
+        }).setOrigin(0.5);
+
+        const cashBg = this.add.graphics();
+        cashBg.fillStyle(reached ? C.greenLight : C.cream, 1);
+        cashBg.fillRoundedRect(260, 216, 480, 104, 20);
+
+        this.add.text(500, 242, 'FINAL CASH', {
+          fontFamily: FONT,
+          fontSize: '11px',
+          fontStyle: 'bold',
+          color: '#a08f78'
+        }).setOrigin(0.5);
+
+        this.add.text(500, 282, money(cash), {
+          fontFamily: FONT,
+          fontSize: '46px',
+          fontStyle: 'bold',
+          color: reached ? '#3f7d3a' : '#4a3b2a'
+        }).setOrigin(0.5);
+
+        const goalText = reached ? 'GOAL REACHED' : `GOAL: ${money(GOAL)}`;
+        this.add.text(500, 340, goalText, {
+          fontFamily: FONT,
+          fontSize: '13px',
+          fontStyle: 'bold',
+          color: reached ? '#3f7d3a' : '#b7a98f'
+        }).setOrigin(0.5);
+
+        const stats = [
+          { label: 'OPERATING PROFIT', value: st ? money(st.totalProfit) : money(0) },
+          { label: 'AVG QUALITY', value: `${avgQuality}%` },
+          { label: 'REPUTATION', value: st ? `${Math.round(st.reputation)}` : '0' },
+          { label: 'DAYS PLAYED', value: st ? `${st.day} / ${DAYS}` : `0 / ${DAYS}` }
+        ];
+
+        stats.forEach((stat, i) => {
+          const x = 310 + i * 130;
+          this.add.text(x, 386, stat.label, {
+            fontFamily: FONT,
+            fontSize: '9px',
+            fontStyle: 'bold',
+            color: '#b7a98f'
+          }).setOrigin(0.5);
+          this.add.text(x, 412, stat.value, {
+            fontFamily: FONT,
+            fontSize: '18px',
+            fontStyle: 'bold',
+            color: '#5d4c39'
+          }).setOrigin(0.5);
+        });
+
+        createButton(this, 330, 482, 200, 54, 'MAIN MENU', () => {
+          this.scene.start('TitleScene');
+        }, {
+          fill: C.creamDeep,
+          hover: C.yellowLight,
+          textColor: '#5d4c39',
+          fontSize: 16
+        });
+
+        createButton(this, 546, 482, 210, 54, 'PLAY AGAIN', () => {
+          this.scene.start('GameScene');
+        }, {
+          fill: C.orange,
+          hover: C.orangeLight,
+          textColor: '#ffffff',
+          fontSize: 16
+        });
+
+        this.add.text(500, 580, 'Thanks for squeezing with us.', {
+          fontFamily: FONT,
+          fontSize: '11px',
+          color: '#b7a98f'
+        }).setOrigin(0.5);
+      }
+    }
+
+    const config = {
+      type: Phaser.AUTO,
+      parent: 'game',
+      width: W,
+      height: H,
+      backgroundColor: '#f6ecd8',
+      scale: {
+        mode: Phaser.Scale.FIT,
+        autoCenter: Phaser.Scale.CENTER_BOTH
+      },
+      render: {
+        antialias: true,
+        roundPixels: false
+      },
+      scene: [BootScene, TitleScene, GameScene, EndScene]
+    };
+
+    new Phaser.Game(config);
+  </script>
+</body>
+</html>
